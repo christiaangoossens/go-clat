@@ -25,20 +25,15 @@ func getNAT64PrefixFromDNS() (*net.IPNet, error) {
 	}
 
 	for _, ip := range ips {
-		// Check if the IP address is IPv6
-		if ip.To4() == nil { // Ensure it's an IPv6 address
-			_, ipNet, err := net.ParseCIDR(ip.String() + "/96")
-			if err != nil {
-				return nil, err
-			}
-
-			log.Printf("Discovered NAT64 prefix %s", ipNet)
-			return ipNet, nil
+		if prefix, ok := nat64PrefixFromSynthesized(ip); ok {
+			log.Printf("Discovered NAT64 prefix %s", prefix)
+			return prefix, nil
 		}
 	}
 
 	return nil, fmt.Errorf(
-		"No AAAA records found for ipv4only.arpa, do you have your DNS64 implementation configured correctly?",
+		"No AAAA record for ipv4only.arpa contains 192.0.0.170 or 192.0.0.171, " +
+			"do you have your DNS64 implementation configured correctly?",
 	)
 }
 
