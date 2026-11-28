@@ -1,6 +1,6 @@
 module github.com/christiaangoossens/go-clat/integration
 
-go 1.26.8
+go 1.27.4
 
 require (
 	github.com/vishvananda/netlink v1.3.1

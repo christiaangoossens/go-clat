@@ -17,13 +17,13 @@ type firewallRule struct {
 
 // firewallRules returns go-clat's ip6tables rules:
 //   - SNAT translated packets from the tunnel address to the public address on the uplink;
-//   - accept the replies forwarded from the uplink into the IPv6 tun, also when the FORWARD policy is DROP (Docker);
-//   - accept go-clat's own ICMP errors, which it writes into the IPv6 tun from the public address.
-func firewallRules(public, tunnel net.IP, uplink, ipv6Tun string) []firewallRule {
+//   - accept the replies forwarded from the uplink into the tun, also when the FORWARD policy is DROP (Docker);
+//   - accept go-clat's own ICMP errors, which it writes into the tun from the public address.
+func firewallRules(public, tunnel net.IP, uplink, tun string) []firewallRule {
 	return []firewallRule{
 		{"nat", "POSTROUTING", []string{"-o", uplink, "-s", tunnel.String(), "-j", "SNAT", "--to-source", public.String()}},
-		{"filter", "FORWARD", []string{"-i", uplink, "-o", ipv6Tun, "-d", tunnel.String(), "-j", "ACCEPT"}},
-		{"filter", "FORWARD", []string{"-i", ipv6Tun, "-o", uplink, "-s", public.String(), "-j", "ACCEPT"}},
+		{"filter", "FORWARD", []string{"-i", uplink, "-o", tun, "-d", tunnel.String(), "-j", "ACCEPT"}},
+		{"filter", "FORWARD", []string{"-i", tun, "-o", uplink, "-s", public.String(), "-j", "ACCEPT"}},
 	}
 }
 

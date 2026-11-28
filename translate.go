@@ -5,12 +5,19 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
+	"sync"
 
 	"github.com/christiaangoossens/go-siit"
 )
 
-// Larger than both tun MTUs, so a read never truncates a packet.
-const readBufferSize = 2048
+const (
+	// Larger than the tun MTU, so a read never truncates a packet.
+	readBufferSize = 2048
+
+	// Packets waiting for each direction's translator, so a short stall does not block reading the other direction.
+	translationQueueLength = 512
+)
 
 // newTranslator creates the CLAT translator. The router address gets an EAM entry to the public IPv6 address, because
 // go-siit rejects a non-global router address inside the Well-Known Prefix without one.
@@ -32,51 +39,56 @@ func newTranslator(nat64Net *net.IPNet, publicIPv6, tunnelIPv6 net.IP) (*siit.Tr
 	})
 }
 
-// translateIPv4Loop translates packets from the host on the IPv4 tun and forwards them over IPv6. It returns when
-// reading from the tun fails.
-func translateIPv4Loop(translator *siit.Translator, ipv4Tun io.ReadWriter, forward func(siit.Packet) error) error {
+// translateLoop translates the packets on the tun: IPv4 from the host is forwarded over IPv6, and IPv6 replies to the
+// tunnel address are written back as IPv4. Each direction is translated in its own goroutine, so a TCP flow's data
+// and acknowledgements are handled in parallel, while each direction keeps its order. It returns nil when the tun is
+// closed, or the error when reading fails, after the queued packets are handled.
+func translateLoop(translator *siit.Translator, tun io.ReadWriter, forward func(siit.Packet) error, tunnelIPv6 net.IP) error {
 	hostAddr := toAddr(getIPv4TunAddress())
-	buffer := make([]byte, readBufferSize)
-
-	for {
-		n, err := ipv4Tun.Read(buffer)
-		if err != nil {
-			return err
-		}
-
-		packet := siit.Packet(buffer[:n])
-		if packet.Src() != hostAddr {
-			continue
-		}
-
-		result, err := translator.TranslateIPv4(packet)
-		deliver(result, err, forward, ipv4Tun)
-	}
-}
-
-// translateIPv6Loop translates return packets on the IPv6 tun and writes them to the IPv4 tun. It returns when
-// reading from the IPv6 tun fails.
-func translateIPv6Loop(translator *siit.Translator, ipv6Tun io.ReadWriter, ipv4Tun io.Writer, tunnelIPv6 net.IP) error {
 	tunnelAddr := toAddr(tunnelIPv6)
-	buffer := make([]byte, readBufferSize)
+	buffers := sync.Pool{New: func() any { return new(packetBuffer) }}
+
+	ipv4 := startTranslating(&buffers, func(packet siit.Packet) {
+		result, err := translator.TranslateIPv4(packet)
+		deliver(result, err, forward, tun)
+	})
+
+	ipv6 := startTranslating(&buffers, func(packet siit.Packet) {
+		result, err := translator.TranslateIPv6(packet)
+		deliver(result, err, writeTo(tun), tun)
+	})
+
+	defer ipv4.stop()
+	defer ipv6.stop()
 
 	for {
-		n, err := ipv6Tun.Read(buffer)
+		buffer := buffers.Get().(*packetBuffer)
+
+		n, err := tun.Read(buffer.data[:])
+		if errors.Is(err, os.ErrClosed) {
+			return nil
+		}
+
 		if err != nil {
 			return err
 		}
 
-		packet := siit.Packet(buffer[:n])
-		if packet.Dst() != tunnelAddr {
-			continue
-		}
+		buffer.length = n
 
-		result, err := translator.TranslateIPv6(packet)
-		deliver(result, err, writeTo(ipv4Tun), ipv6Tun)
+		switch packet := buffer.packet(); {
+		case packet.Version() == 4 && packet.Src() == hostAddr:
+			ipv4.queue <- buffer
+
+		case packet.Version() == 6 && packet.Dst() == tunnelAddr:
+			ipv6.queue <- buffer
+
+		default:
+			buffers.Put(buffer)
+		}
 	}
 }
 
-// deliver forwards a translated packet, or writes the translator's ICMP error back to the interface the packet came from.
+// deliver forwards a translated packet, or writes the translator's ICMP error back to the tun.
 func deliver(result siit.Packet, err error, forward func(siit.Packet) error, origin io.Writer) {
 	var translationErr *siit.TranslationError
 

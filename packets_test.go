@@ -5,15 +5,18 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 )
 
 const udpProtocol = 17
 
-// fakeTun returns the queued packets from Read, then io.EOF, and records every Write.
+// fakeTun returns the queued packets from Read, then io.EOF, and records every Write. Both translation goroutines
+// write to it.
 type fakeTun struct {
 	incoming [][]byte
 	written  [][]byte
+	mu       sync.Mutex
 }
 
 func (f *fakeTun) Read(buffer []byte) (int, error) {
@@ -28,6 +31,9 @@ func (f *fakeTun) Read(buffer []byte) (int, error) {
 }
 
 func (f *fakeTun) Write(packet []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	f.written = append(f.written, append([]byte(nil), packet...))
 	return len(packet), nil
 }

@@ -7,7 +7,6 @@ import (
 	"net"
 	"slices"
 
-	"github.com/songgao/water"
 	"github.com/vishvananda/netlink"
 )
 
@@ -76,102 +75,6 @@ func getNAT64Prefix(configured string) (*net.IPNet, error) {
 	}
 
 	return nat64Prefix, nil
-}
-
-func createIPv4Tun(tunnelAddr net.IP) (*water.Interface, error) {
-	ifce, err := water.New(water.Config{
-		DeviceType: water.TUN,
-	})
-
-	if err != nil {
-		return nil, errors.New("Failed to create TUN interface: " + err.Error())
-	}
-
-	ifaceName := ifce.Name()
-
-	link, err := netlink.LinkByName(ifaceName)
-	if err != nil {
-		return nil, errors.New("Failed to get link: " + err.Error())
-	}
-
-	addr, err := netlink.ParseAddr(tunnelAddr.String() + "/32")
-	if err != nil {
-		return nil, errors.New("Failed to parse the static CLAT IPv4 address: " + err.Error())
-	}
-
-	if err := netlink.AddrAdd(link, addr); err != nil {
-		return nil, errors.New("Failed to add the static CLAT IPv4 address: " + err.Error())
-	}
-
-	// Set MTU to 1252 (allow for 20-byte IPv4 header and IPv6 fragment header)
-	if err := netlink.LinkSetMTU(link, 1252); err != nil {
-		return nil, errors.New("Failed to set the MTU: " + err.Error())
-	}
-
-	// Disallow multicast
-	if err := netlink.LinkSetMulticastOff(link); err != nil {
-		return nil, errors.New("Failed to set multicast off: " + err.Error())
-	}
-
-	if err := netlink.LinkSetUp(link); err != nil {
-		return nil, errors.New("Failed to set the link state as up: " + err.Error())
-	}
-
-	// Add a default route
-	route := &netlink.Route{
-		Dst:       nil,
-		Gw:        tunnelAddr,
-		LinkIndex: link.Attrs().Index,
-	}
-	if err := netlink.RouteAdd(route); err != nil {
-		return nil, errors.New("Failed to add default route: " + err.Error())
-	}
-
-	return ifce, nil
-}
-
-func createIPv6Tun(tunnelAddr net.IP) (*water.Interface, error) {
-	ifce, err := water.New(water.Config{
-		DeviceType: water.TUN,
-	})
-
-	if err != nil {
-		return nil, errors.New("Failed to create TUN interface: " + err.Error())
-	}
-
-	ifaceName := ifce.Name()
-
-	link, err := netlink.LinkByName(ifaceName)
-	if err != nil {
-		return nil, errors.New("Failed to get link: " + err.Error())
-	}
-
-	addr, err := netlink.ParseAddr(tunnelAddr.String() + "/64")
-	if err != nil {
-		return nil, errors.New("Failed to parse the static CLAT IPv4 address: " + err.Error())
-	}
-
-	if err := netlink.AddrAdd(link, addr); err != nil {
-		return nil, errors.New("Failed to add the static CLAT IPv6 address: " + err.Error())
-	}
-
-	// Disallow multicast
-	if err := netlink.LinkSetMulticastOff(link); err != nil {
-		return nil, errors.New("Failed to set multicast off: " + err.Error())
-	}
-
-	// Set MTU to 1500, the usual MTU of the uplink, so the kernel can forward any packet from the internet into this
-	// tun. With a smaller MTU it would answer Packet Too Big and drop the first large UDP reply. Outgoing packets do not
-	// use this tun; their size is limited by the IPv4 tun.
-	if err := netlink.LinkSetMTU(link, 1500); err != nil {
-		return nil, errors.New("Failed to set the MTU: " + err.Error())
-	}
-
-	if err := netlink.LinkSetUp(link); err != nil {
-		return nil, errors.New("Failed to set the link state as up: " + err.Error())
-	}
-
-	return ifce, nil
 }
 
 // Register an IPv6 address on a given interface

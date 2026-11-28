@@ -33,14 +33,7 @@ func app(nat64Prefix string) int {
 		return 1
 	}
 
-	// Generate the IPv4 tunnel
 	ipv4TunnelAddr := getIPv4TunAddress()
-	iface, err := createIPv4Tun(ipv4TunnelAddr)
-
-	if err != nil {
-		log.Print(err)
-		return 1
-	}
 
 	// Generate the IPv6 addrs to use to send & receive packets
 	ipv6Prefix, ipv6Iface, err := getPublicIPv6(nat64Net)
@@ -55,13 +48,14 @@ func app(nat64Prefix string) int {
 		return 1
 	}
 
-	// Generate the IPv6 tunnel
+	// Create the tun, which carries the host's IPv4 traffic and the IPv6 replies
 	tunnelIPv6NetIP, tunnelIPv6NetSrcIP := getIPv6TunNet(ipv4TunnelAddr)
-	iface6, err := createIPv6Tun(tunnelIPv6NetIP)
+	tun, err := createTun(ipv4TunnelAddr, tunnelIPv6NetIP)
 	if err != nil {
 		log.Print(err)
 		return 1
 	}
+	defer tun.Close()
 
 	// Forward the replies from the uplink to the IPv6 tun, otherwise no packets will come in
 	forwarding, err := enableIPv6Forwarding()
@@ -101,7 +95,7 @@ func app(nat64Prefix string) int {
 	}()
 
 	// SNAT to the public address, and let the replies through the firewall
-	rules := firewallRules(publicIPv6Addr, tunnelIPv6NetSrcIP, ipv6Iface.Name, iface6.Name())
+	rules := firewallRules(publicIPv6Addr, tunnelIPv6NetSrcIP, ipv6Iface.Name, tunName)
 	if err := configureFirewall(rules); err != nil {
 		log.Printf("Error adding the ip6tables rules: %v", err)
 		return 1
@@ -129,11 +123,10 @@ func app(nat64Prefix string) int {
 	}
 	defer sender.Close()
 
-	// The loops only return on an error. Returning from app then runs the cleanup above, which log.Fatal would skip.
-	log.Printf("Translating between %s and %s", iface.Name(), iface6.Name())
-	translationErrors := make(chan error, 2)
-	go func() { translationErrors <- translateIPv4Loop(translator, iface, sender.Send) }()
-	go func() { translationErrors <- translateIPv6Loop(translator, iface6, iface, tunnelIPv6NetSrcIP) }()
+	// The loop only returns on an error. Returning from app then runs the cleanup above, which log.Fatal would skip.
+	log.Printf("Translating on %s", tunName)
+	translationErrors := make(chan error, 1)
+	go func() { translationErrors <- translateLoop(translator, tun, sender.Send, tunnelIPv6NetSrcIP) }()
 
 	gracefulShutdown := make(chan os.Signal, 1)
 	signal.Notify(gracefulShutdown, os.Interrupt, syscall.SIGTERM, syscall.SIGINT)
